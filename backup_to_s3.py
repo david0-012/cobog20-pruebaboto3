@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Respaldo automatico de una carpeta local hacia Amazon S3."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable
+
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+
+
+def analizar_argumentos() -> argparse.Namespace:
+    analizador = argparse.ArgumentParser(
+        description="Sube todos los archivos de una carpeta local a S3 usando una carpeta con fecha."
+    )
+    analizador.add_argument(
+        "--carpeta-local",
+        required=True,
+        help="Ruta de la carpeta local que se desea respaldar.",
+    )
+    analizador.add_argument(
+        "--bucket",
+        required=True,
+        help="Nombre del bucket de S3 destino.",
+    )
+    analizador.add_argument(
+        "--prefijo-base",
+        default="",
+        help="Prefijo base opcional en S3 (por ejemplo: backups).",
+    )
+    return analizador.parse_args()
+
+
+def iterar_archivos(carpeta: Path) -> Iterable[Path]:
+    for ruta in carpeta.rglob("*"):
+        if ruta.is_file():
+            yield ruta
+
+
+def construir_clave_s3(
+    ruta_archivo: Path, carpeta_raiz: Path, carpeta_fecha: str, prefijo_base: str
+) -> str:
+    ruta_relativa = ruta_archivo.relative_to(carpeta_raiz).as_posix()
+    partes = [parte.strip("/") for parte in [prefijo_base, carpeta_fecha, ruta_relativa] if parte]
+    return "/".join(partes)
+
+
+def main() -> int:
+    argumentos = analizar_argumentos()
+    carpeta_local = Path(argumentos.carpeta_local).expanduser().resolve()
+
+    if not carpeta_local.exists() or not carpeta_local.is_dir():
+        print(f"Error: la carpeta local no existe o no es valida: {carpeta_local}")
+        return 1
+
+    carpeta_fecha = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    cliente_s3 = boto3.client("s3")
+
+    archivos = list(iterar_archivos(carpeta_local))
+    if not archivos:
+        print(f"No se encontraron archivos para subir en: {carpeta_local}")
+        return 0
+
+    print(f"Iniciando respaldo de {len(archivos)} archivo(s) hacia s3://{argumentos.bucket}/")
+    print(f"Carpeta con fecha: {carpeta_fecha}")
+
+    subidos = 0
+    for ruta_archivo in archivos:
+        clave = construir_clave_s3(
+            ruta_archivo, carpeta_local, carpeta_fecha, argumentos.prefijo_base
+        )
+        try:
+            cliente_s3.upload_file(str(ruta_archivo), argumentos.bucket, clave)
+            subidos += 1
+            print(f"Subido: {ruta_archivo} -> s3://{argumentos.bucket}/{clave}")
+        except (BotoCoreError, ClientError) as exc:
+            print(f"Error al subir {ruta_archivo}: {exc}")
+
+    print(f"Respaldo finalizado. Archivos subidos: {subidos}/{len(archivos)}")
+    return 0 if subidos == len(archivos) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
