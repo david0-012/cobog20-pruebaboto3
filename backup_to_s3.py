@@ -11,6 +11,8 @@ from typing import Iterable
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+from metricas_custom import NAMESPACE_POR_DEFECTO, publicar_metrica_backup
+
 
 def analizar_argumentos() -> argparse.Namespace:
     analizador = argparse.ArgumentParser(
@@ -30,6 +32,21 @@ def analizar_argumentos() -> argparse.Namespace:
         "--prefijo-base",
         default="",
         help="Prefijo base opcional en S3 (por ejemplo: backups).",
+    )
+    analizador.add_argument(
+        "--publicar-metricas",
+        action="store_true",
+        help="Publica metricas de resultado del backup en CloudWatch.",
+    )
+    analizador.add_argument(
+        "--namespace",
+        default=NAMESPACE_POR_DEFECTO,
+        help=f"Namespace de metricas en CloudWatch (default: {NAMESPACE_POR_DEFECTO}).",
+    )
+    analizador.add_argument(
+        "--region-cloudwatch",
+        default=None,
+        help="Region opcional para publicar metricas de CloudWatch.",
     )
     return analizador.parse_args()
 
@@ -79,8 +96,22 @@ def main() -> int:
         except (BotoCoreError, ClientError) as exc:
             print(f"Error al subir {ruta_archivo}: {exc}")
 
+    exito = subidos == len(archivos)
     print(f"Respaldo finalizado. Archivos subidos: {subidos}/{len(archivos)}")
-    return 0 if subidos == len(archivos) else 2
+
+    if argumentos.publicar_metricas:
+        publicar_ok = publicar_metrica_backup(
+            exito=exito,
+            archivos_subidos=subidos,
+            archivos_totales=len(archivos),
+            bucket=argumentos.bucket,
+            namespace=argumentos.namespace,
+            region=argumentos.region_cloudwatch,
+        )
+        if publicar_ok:
+            print("Metricas de backup publicadas en CloudWatch.")
+
+    return 0 if exito else 2
 
 
 if __name__ == "__main__":
